@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (from Firebase Auth)
+    // Fields:
+    //   - email: string (required) - The user's email address
+    //   - role: string (required, 'student' or 'recruiter') - The user's role
+    //   - createdAt: timestamp (required) - When the user registered
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['email', 'role', 'createdAt']) &&
+             data.email is string &&
+             data.role in ['student', 'recruiter', 'employer'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isRecruiter() {
+      return isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['recruiter', 'employer'];
+    }
+
+    function isValidJob(data) {
+      return hasOnlyAllowedFields(['title', 'industry', 'location', 'type', 'salary', 'deadline', 'description', 'requirements', 'benefits', 'plan', 'authorId', 'createdAt', 'status']) &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.industry is string && data.industry.size() > 0 && data.industry.size() < 100 &&
+             data.location is string && data.location.size() > 0 && data.location.size() < 200 &&
+             data.type is string && data.type.size() > 0 && data.type.size() < 50 &&
+             data.salary is string && data.salary.size() > 0 && data.salary.size() < 100 &&
+             data.deadline is string && data.deadline.size() > 0 && data.deadline.size() < 50 &&
+             data.description is string && data.description.size() > 0 && data.description.size() < 5000 &&
+             data.requirements is string && data.requirements.size() > 0 && data.requirements.size() < 5000 &&
+             data.benefits is string && data.benefits.size() > 0 && data.benefits.size() < 5000 &&
+             data.plan in ['free', 'pro', 'premium'] &&
+             data.authorId is string &&
+             data.createdAt is timestamp &&
+             data.status in ['active', 'draft', 'closed'];
+    }
+
+    match /users/{userId} {
+      // Allow users to create their own profile, but only with valid data
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      // Allow users to read their own profile
+      allow read: if isOwner(userId);
+      // Allow users to update their own profile, but they cannot change their role or createdAt
+      allow update: if isOwner(userId) && 
+                    isValidUser(request.resource.data) &&
+                    request.resource.data.role == resource.data.role &&
+                    request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    match /jobs/{jobId} {
+      // Anyone can read active jobs
+      allow read: if resource.data.status == 'active' || (isAuthenticated() && resource.data.authorId == request.auth.uid);
+      
+      // Only recruiters can create jobs, and authorId must be their own uid
+      allow create: if isRecruiter() && 
+                    isValidJob(request.resource.data) && 
+                    request.resource.data.authorId == request.auth.uid;
+                    
+      // Only the author can update their job, and they cannot change authorId or createdAt
+      allow update: if isAuthenticated() && 
+                    resource.data.authorId == request.auth.uid &&
+                    isValidJob(request.resource.data) &&
+                    request.resource.data.authorId == resource.data.authorId &&
+                    request.resource.data.createdAt == resource.data.createdAt;
+                    
+      // Only the author can delete their job
+      allow delete: if isAuthenticated() && resource.data.authorId == request.auth.uid;
+    }
+  }
+}
